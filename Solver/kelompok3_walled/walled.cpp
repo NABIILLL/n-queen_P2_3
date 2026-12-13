@@ -1,3 +1,10 @@
+// Solver Walled N-Queens (#629): Branch & Bound pada graf serangan + Segmen (klik) + Matching bipartit
+// + Dua tahap (cari ukuran optimum, lalu kumpulkan semua papan) + Bitset 192-bit.
+// - Segmen = sel berurutan tanpa wall pada satu baris/kolom/diagonal/anti-diagonal; tiap segmen maks 1 ratu.
+// - Branching per segmen (ratu di sel ke-i, atau segmen kosong) -> tiap papan tercapai sekali, tanpa duplikat.
+// - Bound: min(jumlah segmen aktif, matching baris-kolom, matching diagonal-antidiagonal); pangkas bila < target.
+// - Papan tanpa wall -> kembali ke Normal (bitmask + simetri cermin).
+// 0 global/static scope; semua state di dalam struct.
 #include <string>
 #include <vector>
 
@@ -5,6 +12,7 @@
 
 namespace {
 
+// Bitset 192 bit untuk himpunan sel (indeks = baris * n + kolom); cukup untuk 12 x 12 = 144 sel.
 struct B {
   unsigned long long w[3];
   B() { w[0] = w[1] = w[2] = 0; }
@@ -27,17 +35,20 @@ struct B {
   int count() const { return __builtin_popcountll(w[0]) + __builtin_popcountll(w[1]) + __builtin_popcountll(w[2]); }
 };
 
+// State pencarian.
 struct Solver {
   int n = 0;
-  std::vector<B> att;    
-  std::vector<B> seg;      
-  std::vector<int> segOf[4];  
+  std::vector<B> att;  // att[sel] = sel yang diserang ratu di sel itu
+  std::vector<B> seg;  // semua segmen, per arah: baris, kolom, diagonal, anti-diagonal
+  std::vector<int> segOf[4];  // sel -> indeks segmen, per arah
+  // Untuk matching (jalur augmenting). visStamp tidak diinisialisasi eksplisit (aman: memori awal WASM nol).
   int matchOwner[200], visStamp[200], stamp = 0; 
   int typeStart[5] = {0, 0, 0, 0, 0};
   std::vector<std::pair<int, int>> stack;
-  std::vector<std::vector<std::pair<int, int>>> best;
+  std::vector<std::vector<std::pair<int, int>>> best;  // papan optimum (tahap 2)
   int bestSize = -1;
 
+  // Bangun kandidat awal, sel yang diserang (att), dan segmen dari grid.
   void build(const std::vector<std::string>& grid, B& cand) {
     const int dr[4] = {0, 1, 1, 1}, dc[4] = {1, 0, 1, -1};
     auto wall = [&](int r, int c) { return grid[r][c] == 'W'; };
@@ -58,6 +69,7 @@ struct Solver {
           }
       }
     for (int d = 0; d < 4; ++d) segOf[d].assign(n * n, -1);
+    // Segmen: dimulai di sel bebas yang sel sebelumnya (pada arah ini) wall / di luar papan.
     for (int d = 0; d < 4; ++d) {
       typeStart[d] = static_cast<int>(seg.size());
       for (int r = 0; r < n; ++r)
@@ -80,7 +92,7 @@ struct Solver {
     typeStart[4] = static_cast<int>(seg.size());
   }
 
-  bool findOnly = true; 
+  bool findOnly = true;  // true = tahap 1 (cari ukuran optimum), false = tahap 2 (kumpulkan papan)
 
   void record(int cur) {
     if (findOnly) {
@@ -90,6 +102,7 @@ struct Solver {
     }
   }
 
+  // Jalur augmenting (Kuhn) untuk matching bipartit antar-segmen.
   bool augment(int a, int da, int db, const B& cand) {
     const B cells = seg[a] & cand;
     for (int w = 0; w < 3; ++w) {
@@ -123,12 +136,14 @@ struct Solver {
     return size;
   }
 
+  // Satu simpul branch and bound (cand = sel kandidat, cur = jumlah ratu terpasang).
   void dfs(const B& cand, int cur) {
     if (!cand.any()) {
       record(cur);
       return;
     }
     const int need = findOnly ? bestSize + 1 : bestSize;  // tahap 1 hanya mengejar papan yang LEBIH baik
+    // Bound 1: jumlah segmen aktif per arah (tiap segmen maks 1 ratu).
     int cnt[4], minK[4], minIdx[4];
     int bound = 1 << 20;
     for (int d = 0; d < 4; ++d) {
@@ -150,6 +165,7 @@ struct Solver {
         if (cur + bound < need) return;
       }
     }
+    // Bound 2: maximum matching, lebih ketat dari jumlah segmen.
     if (cur + matching(0, 1, cand) < need) return;  // baris vs kolom
     if (cur + matching(2, 3, cand) < need) return;  // diagonal vs anti-diagonal
     // Bercabang pada arah yang menentukan bound (cnt terkecil): cabang "segmen kosong" menurunkan bound-nya dan
@@ -161,6 +177,7 @@ struct Solver {
         pick = minIdx[d];
       }
 
+    // Cabang: ratu di tiap sel segmen terpilih, lalu cabang segmen kosong.
     const B choices = seg[pick] & cand;
     for (int w = 0; w < 3; ++w) {
       unsigned long long bits = choices.w[w];
@@ -181,6 +198,7 @@ struct Solver {
 
 // Papan tanpa wall: maksimum ratu = N (satu per baris, N >= 4) dan papan terbaiknya adalah semua solusi N-Queens biasa.
 // Dicari dengan bitmask backtracking + simetri cermin (lihat normal-bitmask.cpp), lalu diubah ke daftar (baris, kolom).
+// Jalur tanpa wall: backtracking bitmask (c, ld, rd) seperti Normal.
 struct Plain {
   int n;
   unsigned full;
@@ -222,6 +240,7 @@ std::vector<std::vector<std::pair<int, int>>> solveWalled(int n, const std::vect
         noWall = false;
         break;
       }
+  // Tanpa wall: cari setengah kiri baris-0 lalu cerminkan; kolom tengah (n ganjil) tanpa cermin.
   if (noWall && n >= 4 && n <= 16) {
     std::vector<std::vector<std::pair<int, int>>> res;
     Plain p;
@@ -240,6 +259,7 @@ std::vector<std::vector<std::pair<int, int>>> solveWalled(int n, const std::vect
     }
     return res;
   }
+  // Ada wall: branch and bound dua tahap.
   Solver s;
   s.n = n;
   B cand;
